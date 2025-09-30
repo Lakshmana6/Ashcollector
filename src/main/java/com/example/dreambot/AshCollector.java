@@ -2,6 +2,7 @@ package com.example.dreambot;
 
 import org.dreambot.api.methods.container.impl.Inventory;
 import org.dreambot.api.methods.container.impl.bank.Bank;
+import org.dreambot.api.methods.grandexchange.LivePrices;
 import org.dreambot.api.methods.interactive.GameObjects;
 import org.dreambot.api.methods.interactive.Players;
 import org.dreambot.api.methods.item.GroundItems;
@@ -27,8 +28,8 @@ import java.util.stream.Collectors;
 
 @ScriptManifest(
         author = "master yeeter",
-        name = "Ash Collector v2.0",
-        version = 2.0,
+        name = "Ash Collector v2.1",
+        version = 2.1,
         description = "Smart ash collector: targets top 5 populated F2P worlds, detects fires for ash prediction",
         category = Category.MONEYMAKING
 )
@@ -55,11 +56,10 @@ public class AshCollector extends AbstractScript {
     private static final long FIRE_DELAY = 3000L;
     private int activeFiresDetected = 0;
     private int totalFiresThisSession = 0;
-    private static final String[] FIRE_OBJECT_NAMES = {"Fire"};
 
     private static final Area GRAND_EXCHANGE_AREA = new Area(
-            new Tile(3142, 3468, 0),
-            new Tile(3189, 3514, 0)
+            new Tile(3142, 3453, 0),
+            new Tile(3198, 3514, 0)
     );
 
     private static final Area GRAND_EXCHANGE_CENTER = new Area(
@@ -148,7 +148,7 @@ public class AshCollector extends AbstractScript {
         GroundItem ashes = GroundItems.closest(groundItem ->
                 groundItem != null &&
                 "Ashes".equals(groundItem.getName()) &&
-                groundItem.distance() < 20 &&
+                groundItem.distance() < 15 &&
                 GRAND_EXCHANGE_AREA.contains(groundItem.getTile()) &&
                 !Inventory.isFull()
         );
@@ -170,14 +170,13 @@ public class AshCollector extends AbstractScript {
                     log("Collected ash #" + ashesCollected + "! Current inventory: " + currentAshCount);
                 }
 
-                consecutiveEmptyScans = 0;
                 status = "Ash collected! Continuing collection...";
 
                 return random.nextInt(800) + 400;
             } else {
                 log("Failed to interact with ashes, retrying...");
                 Sleep.sleep(1800, 2200);
-            return 0;
+                return 0;
             }
         } else {
             consecutiveEmptyScans++;
@@ -198,7 +197,7 @@ public class AshCollector extends AbstractScript {
                     Sleep.sleep(600, 1000);
                 }
             } else {
-                Tile centerTile = new Tile(3165, 3491, 0); // Center of expanded GE area
+                Tile centerTile = GRAND_EXCHANGE_AREA.getCenter();
                 if (Players.getLocal().getTile().distance(centerTile) > 5) {
                     status = "No fires detected, moving to center";
                     Walking.walk(centerTile);
@@ -252,7 +251,7 @@ public class AshCollector extends AbstractScript {
             } else {
                 log("Failed to open bank - retrying");
                 Sleep.sleep(2500, 3500);
-            return 0;
+                return 0;
             }
         }
 
@@ -269,11 +268,11 @@ public class AshCollector extends AbstractScript {
 
                 status = "Ashes banked, returning to collection";
                 Sleep.sleep(800, 1200);
-            return 0;
+                return 0;
             } else {
                 log("Failed to deposit ashes");
                 Sleep.sleep(1800, 2200);
-            return 0;
+                return 0;
             }
         }
 
@@ -432,18 +431,15 @@ public class AshCollector extends AbstractScript {
         lastFireScan = currentTime;
 
         try {
-            int fireCount = 0;
-            for (String fireType : FIRE_OBJECT_NAMES) {
-                List<GameObject> fires = GameObjects.all(obj ->
-                    obj != null &&
-                    obj.getName().equals(fireType) &&
-                    !obj.getName().equals("Forester's Campfire") && // Exclude campfires
-                    GRAND_EXCHANGE_AREA.contains(obj.getTile()) &&
-                    obj.getTile().distance(Players.getLocal().getTile()) < 20
-                );
-                fireCount += fires.size();
-            }
+            List<GameObject> fires = GameObjects.all(obj ->
+                obj != null &&
+                obj.getName().equals("Fire") &&
+                !obj.getName().equals("Forester's Campfire") &&
+                GRAND_EXCHANGE_AREA.contains(obj.getTile()) &&
+                obj.getTile().distance(Players.getLocal().getTile()) < 25
+            );
 
+            int fireCount = fires.size();
             activeFiresDetected = fireCount;
             totalFiresThisSession = Math.max(totalFiresThisSession, fireCount);
 
@@ -458,17 +454,14 @@ public class AshCollector extends AbstractScript {
 
     @Override
     public void onPaint(Graphics2D g) {
-        // Match main AIO paint location and style exactly
         int panelX = 0;
         int panelY = 335;
         int panelWidth = 515;
         int panelHeight = 187;
 
-        // Background - same as main AIO
         g.setColor(new Color(0, 0, 0, 180));
         g.fillRect(panelX, panelY, panelWidth, panelHeight);
 
-        // Border - same as main AIO
         g.setColor(new Color(60, 60, 60, 200));
         g.setStroke(new BasicStroke(2));
         g.drawRect(panelX, panelY, panelWidth, panelHeight);
@@ -477,10 +470,9 @@ public class AshCollector extends AbstractScript {
         g.setColor(Color.WHITE);
         g.drawString("Ash Collector", panelX + 10, panelY + 18);
 
-        // Position content within the panel like main AIO
-        int yPos = panelY + 40; // Start below title
+        int yPos = panelY + 40;
         g.setFont(new Font("Arial", Font.PLAIN, 12));
-        g.setColor(new Color(0, 191, 255)); // Same blue as main AIO
+        g.setColor(new Color(0, 191, 255));
 
         long runtime = System.currentTimeMillis() - startTime;
         String runtimeStr = formatTime(runtime);
@@ -494,7 +486,11 @@ public class AshCollector extends AbstractScript {
         g.drawString("Banked: " + ashesDeposited, panelX + 10, yPos);
         yPos += 18;
 
-        int totalProfit = ashesDeposited * 65;
+        int ashPrice = LivePrices.get("Ashes");
+        if (ashPrice <= 0) {
+            ashPrice = 65;
+        }
+        int totalProfit = ashesDeposited * ashPrice;
         int profitPerHour = runtime > 0 ? (int)(totalProfit / (runtime / 3600000.0)) : 0;
 
         g.drawString("Profit: " + profitPerHour + " gp/hr", panelX + 10, yPos);
@@ -526,7 +522,12 @@ public class AshCollector extends AbstractScript {
         log("Final Statistics:");
         log("- Ashes Collected: " + ashesCollected);
         log("- Ashes Banked: " + ashesDeposited);
-        log("- Estimated Profit: " + (ashesDeposited * 65) + " gp");
+
+        int ashPrice = LivePrices.get("Ashes");
+        if (ashPrice <= 0) {
+            ashPrice = 65;
+        }
+        log("- Estimated Profit: " + (ashesDeposited * ashPrice) + " gp");
 
         long runtime = System.currentTimeMillis() - startTime;
         log("- Runtime: " + formatTime(runtime));
