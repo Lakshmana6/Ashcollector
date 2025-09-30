@@ -19,12 +19,14 @@ import org.dreambot.api.wrappers.interactive.GameObject;
 import org.dreambot.api.wrappers.items.GroundItem;
 
 import java.awt.*;
-import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.stream.Collectors;
 
 @ScriptManifest(
-        author = "qe",
+        author = "master yeeter",
         name = "Ash Collector v2.0",
         version = 2.0,
         description = "Smart ash collector: targets top 5 populated F2P worlds, detects fires for ash prediction",
@@ -38,12 +40,10 @@ public class AshCollector extends AbstractScript {
     private String status = "Starting up";
     private Random random = new Random();
 
-    private long lastWorldHop = 0;
-    private long worldHopInterval = 0;
-    private static final long MIN_WORLD_TIME = 3 * 60 * 1000L;
-    private static final long MAX_WORLD_TIME = 8 * 60 * 1000L;
     private static final int MIN_POP = 50;
     private int lastWorld = -1;
+    private Map<Integer, Long> worldCooldowns = new HashMap<>();
+    private static final long WORLD_COOLDOWN = 5 * 60 * 1000L;
 
     private long lastAshScan = 0;
     private static final long SCAN_DELAY = 300L;
@@ -69,9 +69,6 @@ public class AshCollector extends AbstractScript {
 
     private static final Area GRAND_EXCHANGE_BANK = new Area(3161, 3491, 3168, 3485, 0);
 
-    private static final List<Integer> F2P_WORLDS = Arrays.asList(
-            301, 308, 316, 326, 335, 371, 379, 380, 382, 383, 384, 393, 394, 397, 398, 399, 417, 418, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 451, 452, 453, 454, 455, 456, 457, 458
-    );
 
     @Override
     public void onStart() {
@@ -80,11 +77,18 @@ public class AshCollector extends AbstractScript {
         log("Need " + MIN_FIRES + "+ fires to wait, otherwise hop");
         log("Targeting high population F2P worlds");
 
-        scheduleNextWorldHop();
-
         World currentWorld = Worlds.getCurrent();
         if (currentWorld != null) {
-            boolean isF2P = F2P_WORLDS.contains(currentWorld.getWorld());
+            boolean isF2P = false;
+            try {
+                List<World> f2pWorlds = Worlds.f2p();
+                if (f2pWorlds != null) {
+                    isF2P = f2pWorlds.stream().anyMatch(w -> w.getWorld() == currentWorld.getWorld());
+                }
+            } catch (Exception e) {
+                log("Error checking F2P status: " + e.getMessage());
+            }
+
             log("Current world: " + currentWorld.getWorld() + " (Pop: " + currentWorld.getPopulation() + ")" +
                 (isF2P ? " F2P" : " NOT F2P"));
 
@@ -106,11 +110,6 @@ public class AshCollector extends AbstractScript {
                 return 2000;
             }
 
-            // Check if we need to hop worlds
-            if (shouldHopWorld()) {
-                return performWorldHop();
-            }
-
             // If inventory is full, bank the ashes
             if (Inventory.isFull()) {
                 return bankAshes();
@@ -124,7 +123,7 @@ public class AshCollector extends AbstractScript {
             // Scan for fires to predict ash locations
             scanForFires();
 
-            // Main collection logic
+            // Main collection logic (includes smart hopping)
             return collectAshes();
 
         } catch (Exception e) {
@@ -145,11 +144,11 @@ public class AshCollector extends AbstractScript {
 
         lastAshScan = currentTime;
 
-        // Find ashes on ground - adapted from SafeCombatActivity's ground item detection
+        // Find ashes on ground
         GroundItem ashes = GroundItems.closest(groundItem ->
                 groundItem != null &&
                 "Ashes".equals(groundItem.getName()) &&
-                groundItem.distance() < 15 &&
+                groundItem.distance() < 20 &&
                 GRAND_EXCHANGE_AREA.contains(groundItem.getTile()) &&
                 !Inventory.isFull()
         );
@@ -188,7 +187,7 @@ public class AshCollector extends AbstractScript {
             if (activeFiresDetected > 0) {
                 GameObject nearestFire = GameObjects.closest(obj ->
                     obj != null &&
-                    Arrays.asList(FIRE_OBJECT_NAMES).contains(obj.getName()) &&
+                    obj.getName().equals("Fire") &&
                     GRAND_EXCHANGE_AREA.contains(obj.getTile())
                 );
 
@@ -214,7 +213,7 @@ public class AshCollector extends AbstractScript {
             } else if (activeFiresDetected < MIN_FIRES) {
                 hopThreshold = HOP_THRESHOLD;
             } else {
-                hopThreshold = HOP_THRESHOLD * 3;
+                hopThreshold = HOP_THRESHOLD * 5;
             }
 
             if (consecutiveEmptyScans >= hopThreshold) {
@@ -226,7 +225,7 @@ public class AshCollector extends AbstractScript {
                     log("No ashes despite " + activeFiresDetected + " fires - trying new world");
                 }
 
-                // Execute immediate world hop instead of just scheduling
+                Sleep.sleep(500, 2000);
                 return performWorldHop();
             }
 
@@ -311,11 +310,6 @@ public class AshCollector extends AbstractScript {
                GRAND_EXCHANGE_AREA.contains(Players.getLocal().getTile());
     }
 
-    private boolean shouldHopWorld() {
-        long currentTime = System.currentTimeMillis();
-        return (currentTime - lastWorldHop) >= worldHopInterval;
-    }
-
     private int performWorldHop() {
         if (Bank.isOpen()) {
             Sleep.sleep(800, 1200);
@@ -331,8 +325,22 @@ public class AshCollector extends AbstractScript {
 
         if (newWorldId == -1) {
             log("No good worlds found, using random");
-            List<Integer> availableWorlds = F2P_WORLDS;
-            newWorldId = availableWorlds.get(random.nextInt(availableWorlds.size()));
+            try {
+                List<World> f2pWorlds = Worlds.f2p();
+                if (f2pWorlds != null && !f2pWorlds.isEmpty()) {
+                    List<Integer> availableWorlds = f2pWorlds.stream()
+                        .mapToInt(World::getWorld)
+                        .boxed()
+                        .collect(Collectors.toList());
+                    newWorldId = availableWorlds.get(random.nextInt(availableWorlds.size()));
+                } else {
+                    log("No F2P worlds available from API, cannot hop");
+                    return 5000;
+                }
+            } catch (Exception e) {
+                log("Error getting F2P worlds: " + e.getMessage());
+                return 5000;
+            }
         }
 
         log("Hopping to world " + newWorldId);
@@ -342,17 +350,15 @@ public class AshCollector extends AbstractScript {
             Sleep.sleepUntil(() -> Worlds.getCurrent() != null &&
                                    Worlds.getCurrent().getWorld() == targetWorldId, 10000);
 
-            lastWorldHop = System.currentTimeMillis();
             lastWorld = newWorldId;
+            worldCooldowns.put(newWorldId, System.currentTimeMillis());
             consecutiveEmptyScans = 0;
-            scheduleNextWorldHop();
 
             log("Hopped to world " + newWorldId);
             Sleep.sleep(2500, 3500);
             return 0;
         } else {
             log("Failed to hop to world " + newWorldId);
-            scheduleNextWorldHop();
             Sleep.sleep(4500, 5500);
             return 0;
         }
@@ -367,12 +373,16 @@ public class AshCollector extends AbstractScript {
                 return -1;
             }
 
+            long now = System.currentTimeMillis();
+            worldCooldowns.entrySet().removeIf(entry -> now - entry.getValue() > WORLD_COOLDOWN);
+
             f2pWorlds.sort((w1, w2) -> Integer.compare(w2.getPopulation(), w1.getPopulation()));
 
             for (World world : f2pWorlds.subList(0, Math.min(5, f2pWorlds.size()))) {
                 if (world.getPopulation() > MIN_POP &&
                     world.getWorld() != currentWorld &&
                     world.getWorld() != lastWorld &&
+                    !isWorldOnCooldown(world.getWorld()) &&
                     world.getMinimumLevel() == 0 &&
                     !world.isPVP() &&
                     !world.isHighRisk()) {
@@ -388,6 +398,7 @@ public class AshCollector extends AbstractScript {
                 if (world.getPopulation() > MIN_POP &&
                     world.getWorld() != currentWorld &&
                     world.getWorld() != lastWorld &&
+                    !isWorldOnCooldown(world.getWorld()) &&
                     world.getMinimumLevel() == 0 &&
                     !world.isPVP() &&
                     !world.isHighRisk()) {
@@ -405,6 +416,12 @@ public class AshCollector extends AbstractScript {
         }
     }
 
+    private boolean isWorldOnCooldown(int worldId) {
+        Long lastVisit = worldCooldowns.get(worldId);
+        if (lastVisit == null) return false;
+        return System.currentTimeMillis() - lastVisit < WORLD_COOLDOWN;
+    }
+
     private void scanForFires() {
         long currentTime = System.currentTimeMillis();
 
@@ -420,8 +437,9 @@ public class AshCollector extends AbstractScript {
                 List<GameObject> fires = GameObjects.all(obj ->
                     obj != null &&
                     obj.getName().equals(fireType) &&
+                    !obj.getName().equals("Forester's Campfire") && // Exclude campfires
                     GRAND_EXCHANGE_AREA.contains(obj.getTile()) &&
-                    obj.getTile().distance(Players.getLocal().getTile()) < 15
+                    obj.getTile().distance(Players.getLocal().getTile()) < 20
                 );
                 fireCount += fires.size();
             }
@@ -436,12 +454,6 @@ public class AshCollector extends AbstractScript {
         } catch (Exception e) {
             log("Error during fire scan: " + e.getMessage());
         }
-    }
-
-    private void scheduleNextWorldHop() {
-        worldHopInterval = MIN_WORLD_TIME + (long)(random.nextDouble() * (MAX_WORLD_TIME - MIN_WORLD_TIME));
-        long minutes = worldHopInterval / (60 * 1000);
-        log("Next world hop scheduled in " + minutes + " minutes");
     }
 
     @Override
